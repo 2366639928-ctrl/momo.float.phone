@@ -62,7 +62,7 @@ import { deleteWeixinCloudMessagesFromCloud, emitWeixinSyncToast, syncAllWeixinB
 import { loadBindingConfig, loadPresets, loadRegexes, resolveBinding, USER_IDENTITIES_UPDATED_EVENT } from "@/lib/settings-storage";
 import { resolveChatAccountUserIdentity } from "@/lib/chat-scope-storage";
 import { generateGroupChatCompletion, generateGroupOfflineChatCompletion, parseGroupChatResponse, buildEditableGroupRoundText } from "@/lib/group-chat-engine";
-import { appendChatOfflineTurn, clearChatOfflineTurns, deleteChatOfflineTurn, deleteChatOfflineTurnsFrom, extractThinkingTag, loadChatOfflineTurns, parseOfflineResponse, preserveChatOfflineSummaries, saveChatOfflineTurns, updateChatOfflineTurn, type ChatOfflineTurn } from "@/lib/chat-offline-storage";
+import { appendChatOfflineTurn, clearChatOfflineTurns, deleteChatOfflineTurn, deleteChatOfflineTurnsFrom, extractThinkingTag, loadChatOfflineTurns, parseOfflineResponse, preserveChatOfflineSummaries, updateChatOfflineTurn, type ChatOfflineTurn } from "@/lib/chat-offline-storage";
 import { applyDisplayRegex, applyEditRegex } from "@/lib/llm-prompt-assembler";
 import { scheduleFollowUp, cancelFollowUp, cancelBackgroundGeneration, isBackgroundReplyGenerating } from "@/lib/follow-up-service";
 import { useKeyboardDismissAutoSend } from "@/components/chat/use-keyboard-dismiss-auto-send";
@@ -551,8 +551,7 @@ type ChatTextInputHandle = {
 };
 type OfflineTextInputHandle = {
     clear: () => void;
-    setText: (text: string) => void;
-    restoreIfEmpty: (text: string) => void;
+    restore: (text: string) => void;
 };
 
 function isTransientMessage(msg: Pick<ChatMessage, "id"> | string): boolean {
@@ -1088,10 +1087,11 @@ const OfflineTextInputBar = memo(forwardRef<OfflineTextInputHandle, {
             setInputText("");
             resetTextareaHeight();
         },
-        setText: setTextAndResize,
-        restoreIfEmpty: (text: string) => {
-            if (inputTextRef.current.trim()) return;
-            setTextAndResize(text);
+        restore: (text: string) => {
+            if (!text.trim()) return;
+            const nextDraft = inputTextRef.current;
+            if (nextDraft === text) return;
+            setTextAndResize(nextDraft ? text + "\n" + nextDraft : text);
         },
     }), [setTextAndResize]);
 
@@ -1100,12 +1100,13 @@ const OfflineTextInputBar = memo(forwardRef<OfflineTextInputHandle, {
             onSendText(inputTextRef.current);
             return;
         }
-        const trimmed = inputTextRef.current.trim();
-        if (!trimmed && !isSpectator) return;
-        if (!onSendText(trimmed)) return;
+        const original = inputTextRef.current;
+        if (!original.trim() && !isSpectator) return;
+        // Clear before dispatch so even synchronous prompt errors can restore the draft.
         inputTextRef.current = "";
         setInputText("");
         resetTextareaHeight();
+        if (!onSendText(original)) setTextAndResize(original);
     };
 
     return (
@@ -2934,15 +2935,22 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         showChatToast("已停止本轮生成");
     };
 
-    const clearOfflineGeneration = () => {
-        const cancelled = cancelOfflineGenerationRun(session.id);
-        if (!cancelled && !isOfflineGenerating) return;
-        const pendingText = offlineGenerationInputRef.current || pendingOfflineUserText;
-        offlineTextInputRef.current?.restoreIfEmpty(pendingText);
+    const resetOfflineGeneration = () => {
+        if (offlineStreamFrameRef.current) window.cancelAnimationFrame(offlineStreamFrameRef.current);
+        offlineStreamFrameRef.current = 0;
+        offlineStreamAccumRef.current = "";
+        setOfflineStreamPreview(null);
         setPendingOfflineUserText("");
         offlineGenerationInputRef.current = "";
         setIsOfflineGenerating(false);
-        showChatToast("已停止线下生成");
+    };
+
+    const clearOfflineGeneration = () => {
+        const pendingText = offlineGenerationInputRef.current || pendingOfflineUserText;
+        if (!cancelOfflineGenerationRun(session.id) && !isOfflineGenerating) return;
+        offlineTextInputRef.current?.restore(pendingText);
+        resetOfflineGeneration();
+        showChatToast(pendingText.trim() ? "已停止，原文已退回输入框" : "已停止线下生成");
     };
 
     const stripEditableToolTags = (text: string) => text
@@ -4704,7 +4712,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         setTheaterMode(false);
     };
 
-    const handleOfflineSend = (inputText: string): boolean => {
+    const handleOfflineSend = (inputText: string, retryFrom?: number): boolean => {
         if (isOfflineGenerating) {
             showChatToast("线下回复生成中");
             return false;
@@ -4717,8 +4725,12 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         setShowEmojiPanel(false);
         setShowStickerPanel(false);
         setRichModal(null);
-        setPendingOfflineUserText(currentText);
-        offlineGenerationInputRef.current = currentText;
+        // Keep the complete history until a retry actually succeeds.
+        const retry = retryFrom === undefined ? undefined : { from: retryFrom, original: offlineTurns };
+        const baseTurns = retry ? offlineTurns.slice(0, retry.from) : offlineTurns;
+        if (retry) setActiveOfflineTarget(null);
+        setPendingOfflineUserText(retry ? "" : currentText);
+        offlineGenerationInputRef.current = inputText;
         setIsOfflineGenerating(true);
         offlineStreamAccumRef.current = "";
         setOfflineStreamPreview(null);
@@ -4728,7 +4740,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
 
         void (async () => {
             try {
-                const history = buildOfflinePromptHistory(offlineTurns, currentText);
+                const history = buildOfflinePromptHistory(baseTurns, currentText);
                 const onOfflineDelta = (delta: string) => {
                     if (!isCurrentOfflineRun()) return;
                     offlineStreamAccumRef.current += delta;
@@ -4768,19 +4780,16 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                     reasoningText: result.reasoning,
                     thinkingText: result.thinking,
                     thinkingTag: result.thinkingTag,
-                });
-                setOfflineTurns(prev => [...prev, saved]);
+                }, retry);
+                setOfflineTurns(prev => [...(retry ? baseTurns : prev), saved]);
             } catch (error: any) {
-                if (!isCurrentOfflineRun() || isAbortLikeError(error)) return;
-                offlineTextInputRef.current?.setText(currentText);
-                showChatToast(`线下生成失败: ${error?.message || String(error)}`, 3000);
+                // Manual stop already returned the draft. A transport abort still needs it.
+                if (!isCurrentOfflineRun()) return;
+                offlineTextInputRef.current?.restore(inputText);
+                const reason = isAbortLikeError(error) ? "请求已中断" : error?.message || String(error);
+                showChatToast(`线下${retry ? "重试" : "生成"}失败: ${reason}`, 3000);
             } finally {
-                if (!finishOfflineGenerationRun(session.id, offlineRunId)) return;
-                setPendingOfflineUserText("");
-                offlineGenerationInputRef.current = "";
-                setIsOfflineGenerating(false);
-                offlineStreamAccumRef.current = "";
-                setOfflineStreamPreview(null);
+                if (finishOfflineGenerationRun(session.id, offlineRunId)) resetOfflineGeneration();
             }
         })();
         return true;
@@ -4845,93 +4854,15 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         setActiveOfflineTarget(null);
     };
 
-    const handleOfflineRetryFrom = async (turnId: string) => {
-        if (isOfflineGenerating) {
-            showChatToast("线下回复生成中");
-            return;
-        }
+    const handleOfflineRetryFrom = (turnId: string) => {
         const idx = offlineTurns.findIndex(turn => turn.id === turnId);
         if (idx < 0) return;
-        const targetTurn = offlineTurns[idx];
-        const baseTurns = offlineTurns.slice(0, idx);
-        const retryInput = targetTurn.userContent.trim();
-        if (!retryInput) {
+        const original = offlineTurns[idx].userContent;
+        if (!original.trim()) {
             showChatToast("这一轮没有可重试的用户输入");
             return;
         }
-
-        cancelFollowUp(session.id);
-        setActiveOfflineTarget(null);
-        setShowPlusMenu(false);
-        setShowEmojiPanel(false);
-        setShowStickerPanel(false);
-        setRichModal(null);
-        saveChatOfflineTurns(session.id, baseTurns);
-        setOfflineTurns(baseTurns);
-        setPendingOfflineUserText(retryInput);
-        offlineGenerationInputRef.current = retryInput;
-        setIsOfflineGenerating(true);
-        offlineStreamAccumRef.current = "";
-        setOfflineStreamPreview(null);
-        const offlineRun = createOfflineGenerationRun(session.id);
-        const offlineRunId = offlineRun.runId;
-        const isCurrentOfflineRun = () => isOfflineGenerationRunActive(session.id, offlineRunId);
-
-        try {
-            const history = buildOfflinePromptHistory(baseTurns, retryInput);
-            const onOfflineDelta = (delta: string) => {
-                if (!isCurrentOfflineRun()) return;
-                offlineStreamAccumRef.current += delta;
-                // 线下预览解析合并到 rAF 下一帧：每帧最多一次全文解析+setState（与首次发送路径对齐）
-                if (offlineStreamFrameRef.current) return;
-                offlineStreamFrameRef.current = window.requestAnimationFrame(() => {
-                    offlineStreamFrameRef.current = 0;
-                    if (!isCurrentOfflineRun()) return;
-                    // 与引擎顺序一致：先按预设 strip_texts 清洗原文，再解析（避免剔除文本影响 XML 结构时预览与最终结果不一致）
-                    const previewRaw = stripLiteralTexts(offlineStreamAccumRef.current, streamPreviewTagConfig.stripTexts);
-                    const parsed = parseOfflineResponse(previewRaw, streamPreviewTagConfig.summaryTag);
-                    // 流式碎片阶段 XML 标签可能未闭合：content 提取不到时，剥掉开标签残片直接显示原文；
-                    // 思维链/自定义摘要标签按当前预设整块隐藏，避免生成过程中闪现（与引擎最终清洗同源）
-                    const previewContent = (parsed.content
-                        ? stripXmlTagBlocks(parsed.content, [streamPreviewTagConfig.summaryTag, ...streamPreviewTagConfig.offlineThinking])
-                        : stripXmlTagBlocks(previewRaw, [streamPreviewTagConfig.summaryTag, ...streamPreviewTagConfig.offlineThinking])
-                            .replace(/<\/?(?:content|summary|thinking|thought|think)>/gi, "")
-                            .replace(/<[^>]+>/g, "")
-                    ).trim();
-                    setOfflineStreamPreview({ content: previewContent, summary: parsed.summary });
-                });
-            };
-            const result = session.isGroup
-                ? await generateGroupOfflineChatCompletion(session, history, { signal: offlineRun.controller.signal, onStreamDelta: onOfflineDelta })
-                : await generateOfflineChatCompletion(session, history, { signal: offlineRun.controller.signal, onStreamDelta: onOfflineDelta });
-            if (!isCurrentOfflineRun()) return;
-            const assistantContent = result.content.trim() || result.rawText.trim();
-            if (!assistantContent) throw new Error("AI 没有返回线下正文");
-            if (!result.summary.trim()) showChatToast(`未提取到 <${result.summaryTag}> 摘要`);
-            const saved = appendChatOfflineTurn({
-                sessionId: session.id,
-                userContent: retryInput,
-                assistantContent,
-                summary: result.summary.trim(),
-                summaryTag: result.summaryTag,
-                rawText: result.rawText,
-                reasoningText: result.reasoning,
-                thinkingText: result.thinking,
-                thinkingTag: result.thinkingTag,
-            });
-            setOfflineTurns([...baseTurns, saved]);
-        } catch (error: any) {
-            if (!isCurrentOfflineRun() || isAbortLikeError(error)) return;
-            offlineTextInputRef.current?.setText(retryInput);
-            showChatToast(`线下重试失败: ${error?.message || String(error)}`, 3000);
-        } finally {
-            if (!finishOfflineGenerationRun(session.id, offlineRunId)) return;
-            setPendingOfflineUserText("");
-            offlineGenerationInputRef.current = "";
-            setIsOfflineGenerating(false);
-            offlineStreamAccumRef.current = "";
-            setOfflineStreamPreview(null);
-        }
+        handleOfflineSend(original, idx);
     };
 
     const handleRetry = async (msgId: string, retryInstruction?: string) => {
