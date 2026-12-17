@@ -151,6 +151,7 @@ type StoryAppProps = {
 type StoryGenerationRun = {
   finishActivity: ReturnType<typeof startActivity>;
   retryTarget?: string;
+  submitted?: { messageId: string; text: string };
   runId: string;
   controller: AbortController;
 };
@@ -376,7 +377,7 @@ const StoryComposer = memo(function StoryComposer({
   voiceEnabled: boolean;
   voicePlaying: boolean;
   voiceProgress: { current: number; total: number };
-  onSend: (text: string, photo?: File) => void;
+  onSend: (text: string, photo: File | undefined, onRecorded: () => void) => void;
   onContinue: () => void;
   autoReadingEnabled: boolean;
   autoReading: boolean;
@@ -384,7 +385,7 @@ const StoryComposer = memo(function StoryComposer({
   canAutoRead: boolean;
   onToggleAutoReading: () => void;
   onCurrentReadControl: () => void;
-  onStop: () => void;
+  onStop: () => string | undefined;
   onPlayNext: () => void;
   quickInputEnabled: boolean;
   quickInputOptions: string[];
@@ -467,18 +468,27 @@ const StoryComposer = memo(function StoryComposer({
 
   const submit = () => {
     if (isGenerating) {
-      onStop();
+      const missing = onStop();
+      if (missing) {
+        setDraft(current => current === missing ? current : current ? missing + "\n" + current : missing);
+        flush();
+        requestAnimationFrame(() => {
+          if (textareaRef.current) resizeStoryComposerTextarea(textareaRef.current);
+        });
+      }
       return;
     }
-    const text = draft.trim();
-    if (!text && !photo) return;
-    setDraft("");
-    setPhoto(undefined);
-    requestAnimationFrame(() => {
-      const textarea = textareaRef.current;
-      if (textarea) resizeStoryComposerTextarea(textarea);
+    if (!draft.trim() && !photo) return;
+    // Keep the draft while the image is being stored. An early stop or rejected
+    // send must leave the composer intact, including edits made in the meantime.
+    flush();
+    onSend(draft, photo, () => {
+      setDraft(current => current === draft ? "" : current);
+      setPhoto(current => current === photo ? undefined : current);
+      requestAnimationFrame(() => {
+        if (textareaRef.current) resizeStoryComposerTextarea(textareaRef.current);
+      });
     });
-    onSend(text, photo);
   };
 
   return (
@@ -1681,7 +1691,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
     voiceSequenceIndexRef.current = segments.length;
   }, [collectStoryVoiceSegments, playStoryVoice, playingVoiceSegmentId, showVoiceNotice, uiPrefs.voiceEnabled]);
 
-  async function handleSend(userTextInput: string, photo?: File) {
+  async function handleSend(userTextInput: string, photo?: File, onRecorded?: () => void) {
     const userText = userTextInput.trim();
     if (!activeSessionId || (!userText && !photo) || isGenerating || activeStoryGenerationRuns.has(activeSessionId)) return;
     const sessionId = activeSessionId;
@@ -1697,6 +1707,10 @@ export function StoryApp({ onClose }: StoryAppProps) {
       if (!isCurrentGeneration()) return;
       const content = imageRef ? formatStoryImageInput(userText) : userText;
       const userMessage = pushStoryMessage({ sessionId, role: "user", rawContent: content, renderedContent: content, imageRef });
+      if (onRecorded) {
+        generationRun.submitted = { messageId: userMessage.id, text: userTextInput };
+        onRecorded();
+      }
       if (activeSessionIdRef.current === sessionId) setMessages(prev => [...prev, userMessage]);
       setStorageVersion(value => value + 1);
       await waitForStoryGenerationPaint();
@@ -2077,9 +2091,14 @@ export function StoryApp({ onClose }: StoryAppProps) {
     const partial=stripStoryIllustrationBlock(streamAccumulatorRef.current.get(activeSessionId) || "").trim();
     cancelStoryGenerationRun(activeSessionId);
     if (saveInterruptedStoryReply(activeSessionId,partial,run.retryTarget)) setStorageVersion(v=>v+1);
-    setMessages(loadStoryMessages(activeSessionId));
+    const history = loadStoryMessages(activeSessionId);
+    setMessages(history);
     clearStoryStream(activeSessionId);
     markGenerating(activeSessionId, false);
+    // Only restore a missing user turn. Never insert the character's partial
+    // reply, an automatic opening prompt or the "continue" instruction as user text.
+    const sent = run.submitted;
+    if (sent && !history.some(message => message.id === sent.messageId)) return sent.text;
   }
 
   function handleTouchStart(clientX: number) {
@@ -2738,7 +2757,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
         voiceEnabled={Boolean(uiPrefs.voiceEnabled)}
         voicePlaying={Boolean(playingVoiceSegmentId)}
         voiceProgress={voiceSequenceProgress}
-        onSend={(text, photo) => { void handleSend(text, photo); }}
+        onSend={(text, photo, onRecorded) => { void handleSend(text, photo, onRecorded); }}
         onContinue={() => { void handleSend("继续"); }}
         autoReadingEnabled={Boolean(uiPrefs.autoReadingEnabled)}
         autoReading={autoReading}
