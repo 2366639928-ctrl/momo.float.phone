@@ -706,17 +706,29 @@ export function MemoryBankPage({
                 return;
             }
             let done = 0;
+            let successCount = 0;
+            let lastErr = "";
             for (const item of needWork) {
                 setBatchEmbeddingProgress(`正在向量化 ${done + 1} / ${needWork.length}...`);
-                const vec = await generateEmbedding(item.content, embeddingApiConfig).catch(() => null);
-                if (vec) {
-                    const updated = { ...item, embedding: vec, updatedAt: new Date().toISOString() };
-                    await saveMemoryEntry(updated);
-                    setLongTermEntries(prev => prev.map(old => old.id === updated.id ? updated : old));
+                try {
+                    const vec = await generateEmbedding(item.content, embeddingApiConfig, { throwOnError: true });
+                    if (vec && Array.isArray(vec) && vec.length > 0) {
+                        const updated = { ...item, embedding: vec, updatedAt: new Date().toISOString() };
+                        await saveMemoryEntry(updated);
+                        setLongTermEntries(prev => prev.map(old => old.id === updated.id ? updated : old));
+                        successCount++;
+                    }
+                } catch (e: any) {
+                    lastErr = e?.message || String(e);
+                    console.error("[BatchEmbedding] Item failed:", item.id, e);
                 }
                 done++;
             }
-            showNotice(`成功为 ${done} 条长期记忆补齐了向量嵌入！`);
+            if (successCount > 0) {
+                showNotice(`成功为 ${successCount} 条长期记忆补齐了向量嵌入！${lastErr ? "（部分失败：" + lastErr.slice(0, 50) + "）" : ""}`);
+            } else {
+                showNotice(`向量化失败，API 报错: ${lastErr || "未返回有效向量数据"}`);
+            }
             loadDetailData(selectedCharId);
         } catch (err) {
             showNotice("向量化过程中断: " + String(err));
