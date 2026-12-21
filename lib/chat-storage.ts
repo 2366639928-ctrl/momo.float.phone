@@ -385,6 +385,9 @@ export function resolveMeetingInviteCardConfig(settings?: ChatAppSettings): Meet
 }
 
 export type ChatAppSettings = {
+    /** Both default to on for existing and newly created profiles. */
+    stickerSuggestionsEnabled?: boolean;
+    chatScreenEffectsEnabled?: boolean;
     globalAppBackground?: string; // base64 or URL
     /** 私聊内“我的头像”默认值；单独会话头像优先 */
     globalChatUserAvatar?: string;
