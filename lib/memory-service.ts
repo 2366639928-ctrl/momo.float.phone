@@ -31,7 +31,12 @@ export async function retrieveMemoriesForPrompt(
         totalTokens += estimateTokens(entry.content) + 4;
     }
 
-    // 优先：如果开启了向量召回并配置了模型，先精准检索最相关的 1-4 条（唤醒久远或关键记忆）
+    // Strategy 1: all fit within budget → return all
+    if (totalTokens <= budget) {
+        return longTermEntries;
+    }
+
+    // Strategy 2: vector recall enabled + embedding API configured → vector search, fill by relevance
     const embeddingApiConfig = config.vectorRecallEnabled ? resolveAuxiliaryApiConfig("embeddingApiConfigId") : null;
     if (embeddingApiConfig && resolveEmbeddingModel(embeddingApiConfig)) {
         try {
@@ -44,27 +49,12 @@ export async function retrieveMemoriesForPrompt(
                         score: cosineSimilarity(queryEmbedding, entry.embedding!),
                     }));
                     scored.sort((a, b) => b.score - a.score);
-
-                    // 挑选最相关的 1-4 条
-                    const topVectorEntries = scored.slice(0, 4).map(s => s.entry);
-                    const selectedIds = new Set(topVectorEntries.map(e => e.id));
-
-                    // 剩余条目按时间降序（最新优先），填补剩余 budget
-                    const remainingSorted = longTermEntries
-                        .filter(e => !selectedIds.has(e.id))
-                        .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-
-                    return fillByBudget([...topVectorEntries, ...remainingSorted], budget);
+                    return fillByBudget(scored.map(s => s.entry), budget);
                 }
             }
         } catch {
-            // 向量 API 异常时不阻断流程，平滑降级到按时间排序
+            // fall back to time-sorted
         }
-    }
-
-    // 未开启向量或总 token 在预算内且无向量召回需求：
-    if (totalTokens <= budget) {
-        return longTermEntries;
     }
 
     // 预算超限且无向量支持时：按时间倒序（最新优先）填满预算
