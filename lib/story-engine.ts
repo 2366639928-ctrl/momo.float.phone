@@ -408,8 +408,14 @@ async function buildStoryPromptMessages(
   let memories: Awaited<ReturnType<typeof retrieveMemoriesForPrompt>> | null = null;
   let coreMemories: Awaited<ReturnType<typeof retrieveCoreMemoriesForPrompt>> | null = null;
   if (!independent) {
+    // 剧情模式专用语义检索上下文：结合最近几轮剧情与用户最新输入，保证向量语义能直接精准命中
+    const recentStoryQuery = [
+      wbActivationContext,
+      ...historyMessages.slice(-3).map(m => typeof m.content === "string" ? m.content : "")
+    ].filter(Boolean).join("\n");
+
     [memories, coreMemories] = await Promise.all([
-      retrieveMemoriesForPrompt(characterId, wbActivationContext, memConfig).catch(() => null),
+      retrieveMemoriesForPrompt(characterId, recentStoryQuery || wbActivationContext, memConfig).catch(() => null),
       retrieveCoreMemoriesForPrompt(characterId, memConfig).catch(() => null),
     ]);
     throwIfAborted(signal);
