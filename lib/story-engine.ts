@@ -408,11 +408,17 @@ async function buildStoryPromptMessages(
   let memories: Awaited<ReturnType<typeof retrieveMemoriesForPrompt>> | null = null;
   let coreMemories: Awaited<ReturnType<typeof retrieveCoreMemoriesForPrompt>> | null = null;
 
-  let memories: Awaited<ReturnType<typeof retrieveMemoriesForPrompt>> | null = null;
-  let coreMemories: Awaited<ReturnType<typeof retrieveCoreMemoriesForPrompt>> | null = null;
   if (!independent) {
+    // 纯化检索Query：优先提取用户最新发送的那句话，避免长段剧情和AI生成内容冲淡向量相似度
+    const lastUserTurn = [...historyMessages].reverse().find(m => m.role === "user");
+    const storyRecallQuery = (typeof lastUserTurn?.content === "string" && lastUserTurn.content.trim())
+      ? lastUserTurn.content.trim()
+      : wbActivationContext;
+
     [memories, coreMemories] = await Promise.all([
-      retrieveMemoriesForPrompt(characterId, wbActivationContext, memConfig).catch(() => null),
+      retrieveMemoriesForPrompt(characterId, storyRecallQuery, memConfig)
+        .then(res => res ? res.slice(0, 4) : null)
+        .catch(() => null),
       retrieveCoreMemoriesForPrompt(characterId, memConfig).catch(() => null),
     ]);
     throwIfAborted(signal);
@@ -467,7 +473,9 @@ async function buildStoryPromptMessages(
       const [localLongTerm, localCore] = item.id === characterId
         ? [memories, coreMemories]
         : await Promise.all([
-          retrieveMemoriesForPrompt(item.id, localContext.wbActivationContext, memConfig).catch(() => null),
+          retrieveMemoriesForPrompt(item.id, storyRecallQuery, memConfig)
+            .then(res => res ? res.slice(0, 4) : null)
+            .catch(() => null),
           retrieveCoreMemoriesForPrompt(item.id, memConfig).catch(() => null),
         ]);
       const recent = localContext.recentBlocks
