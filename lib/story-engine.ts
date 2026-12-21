@@ -510,6 +510,16 @@ async function buildStoryPromptMessages(
   if (independent) {
     messages.push({ role: "system", content: `# 独立剧情隔离规则\n本分线只使用角色基础设定、已绑定世界书${openingSnapshot ? "、用户允许的开场最近记忆快照" : ""}和本分线内已经发生的内容。${openingSnapshot ? "开场快照是唯一允许的外部经历参考，不补入创建之后的新记忆。" : "不得读取或推断角色短期记忆。"}不得额外读取核心记忆、长期记忆、日程、关系网、住宅状态、线上私聊/群聊、悬浮小手机内容或其他剧情分线。世界书属于世界设定，仍然有效。` });
   }
+  // 【终极唤醒保障】：如果向量检索成功召回了匹配的长期回忆，在此处以高优先级 system 注入剧情提示词
+  // 彻底避免被独立剧情隔离规则拦截、或因预设未配置 {{memoryLongTerm}} 宏而丢失！
+  if (memories && memories.length > 0) {
+    const recalledLines = memories.map(m => `- ${m.content}`).join("\n");
+    messages.push({
+      role: "system",
+      content: `# 真实过往经历档案（由当前剧情语境唤醒，必须自然融入）\n关于当前情境与话题，在场角色确凿拥有以下真实过往回忆事实。请以当事人的身份自然带入这些旧事、历史渊源或约定进行反应，严禁装作不知或当成新话题：\n${recalledLines}`
+    });
+  }
+
   if (settingsPrompt) messages.push({ role: "system", content: [sourceSession?.storyDate && "本段剧情时间：" + sourceSession.storyDate + "。新段落从当前场景继续。", settingsPrompt].filter(Boolean).join("\n") });
   if (!independent && settings?.floatingPhoneInContext && floatingChatContext?.trim()) {
     messages.push({ role: "system", content: `# 悬浮小手机最近线上聊天\n以下记录用于衔接线上与线下剧情，不要逐字复述：\n${floatingChatContext.trim()}` });
