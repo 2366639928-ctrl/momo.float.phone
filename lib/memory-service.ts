@@ -31,13 +31,15 @@ export async function retrieveMemoriesForPrompt(
         totalTokens += estimateTokens(entry.content) + 4;
     }
 
-    // Strategy 1: 只要开启了向量召回并且配好了向量API，必须优先执行语义相关度排序！
-    // 确保与当前话题/剧情最相关的核心往事永远排在最前面注入，而不是被时间顺序稀释
+    // Strategy 1: all fit within budget → return all
+    if (totalTokens <= budget) {
+        return longTermEntries;
+    }
+
+    // Strategy 2: vector recall enabled + embedding API configured → vector search, fill by relevance
     const embeddingApiConfig = config.vectorRecallEnabled ? resolveAuxiliaryApiConfig("embeddingApiConfigId") : null;
     if (embeddingApiConfig && resolveEmbeddingModel(embeddingApiConfig)) {
-        // 取检索文本时，截取当前上下文最新鲜紧凑的部分（避免过长上下文冲淡单条关键词语义）
-        const queryText = currentContext.length > 1500 ? currentContext.slice(-1500) : currentContext;
-        const queryEmbedding = await generateEmbedding(queryText, embeddingApiConfig).catch(() => null);
+        const queryEmbedding = await generateEmbedding(currentContext, embeddingApiConfig);
         if (queryEmbedding) {
             const withEmbeddings = longTermEntries.filter(m => m.embedding && m.embedding.length > 0);
             if (withEmbeddings.length > 0) {
@@ -45,20 +47,10 @@ export async function retrieveMemoriesForPrompt(
                     entry,
                     score: cosineSimilarity(queryEmbedding, entry.embedding!),
                 }));
-                // 按相关度从高到低精准排序
                 scored.sort((a, b) => b.score - a.score);
-                const relevantEntries = scored.map(s => s.entry);
-                // 没向量的条目放在最后垫底
-                const withoutEmbeddings = longTermEntries.filter(m => !m.embedding || m.embedding.length === 0);
-                const combined = [...relevantEntries, ...withoutEmbeddings];
-                return fillByBudget(combined, budget);
+                return fillByBudget(scored.map(s => s.entry), budget);
             }
         }
-    }
-
-    // Strategy 2: 全部条目未超出预算时返回全部
-    if (totalTokens <= budget) {
-        return longTermEntries;
     }
 
     // Strategy 3: no embedding support → newest first, fill by budget
