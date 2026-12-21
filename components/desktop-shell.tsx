@@ -2492,6 +2492,8 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
 
   // Mini chat window state
   const [showMiniChat, setShowMiniChat] = useState(false);
+  const [miniChatOpened, setMiniChatOpened] = useState(false);
+  useEffect(() => { if (showMiniChat) setMiniChatOpened(true); }, [showMiniChat]);
   const [miniSharePayload, setMiniSharePayload] = useState<ChatSharePayload | null>(null);
   const miniSessionRef = useRef<ChatSession | null>(null);
   const handleMiniChatClose = useCallback(() => {
@@ -4563,13 +4565,13 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
                 onClose={handleMiniChatClose}
                 onExpand={handleMiniChatExpand}
               >
-                <PhoneChatApp
+                {(showMiniChat || miniChatOpened) && <PhoneChatApp
                   sceneVisible={showMiniChat}
                   onClose={handleMiniChatClose}
                   onSessionChange={handleMiniChatSessionChange}
                   sharePayload={miniSharePayload}
                   onShareDone={handleMiniShareDone}
-                />
+                />}
               </MiniAppWindow>
 
               <div
