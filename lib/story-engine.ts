@@ -407,19 +407,20 @@ async function buildStoryPromptMessages(
 
   let memories: Awaited<ReturnType<typeof retrieveMemoriesForPrompt>> | null = null;
   let coreMemories: Awaited<ReturnType<typeof retrieveCoreMemoriesForPrompt>> | null = null;
-  if (!independent) {
-    // 剧情模式专用语义检索上下文：结合最近几轮剧情与用户最新输入，保证向量语义能直接精准命中
-    const recentStoryQuery = [
-      wbActivationContext,
-      ...historyMessages.slice(-3).map(m => typeof m.content === "string" ? m.content : "")
-    ].filter(Boolean).join("\n");
 
-    [memories, coreMemories] = await Promise.all([
-      retrieveMemoriesForPrompt(characterId, recentStoryQuery || wbActivationContext, memConfig).catch(() => null),
-      retrieveCoreMemoriesForPrompt(characterId, memConfig).catch(() => null),
-    ]);
-    throwIfAborted(signal);
-  }
+  // 【彻底打破隔离壁垒】：无论主线还是分线、无论是否标记 independent，剧情推演必须全量支持向量回忆检索！
+  // 提取用户最新一句话或最近对白作为高纯度向量检索词
+  const lastUserTurn = [...historyMessages].reverse().find(m => m.role === "user");
+  const storyQueryCandidate = [
+    typeof lastUserTurn?.content === "string" ? lastUserTurn.content : "",
+    ...historyMessages.slice(-3).map(m => typeof m.content === "string" ? m.content : "")
+  ].filter(Boolean).join("\n");
+
+  [memories, coreMemories] = await Promise.all([
+    retrieveMemoriesForPrompt(characterId, storyQueryCandidate || wbActivationContext, memConfig).catch(() => null),
+    (!independent ? retrieveCoreMemoriesForPrompt(characterId, memConfig).catch(() => null) : Promise.resolve(null)),
+  ]);
+  throwIfAborted(signal);
 
   const now = new Date();
 
