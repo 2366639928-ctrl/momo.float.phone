@@ -57,7 +57,7 @@ export type MemorySearchResult = {
  * Default summarization prompt template.
  * Placeholders: {{char}}, {{earliest}}, {{latest}}, {{events}}
  */
-export const DEFAULT_SUMMARIZATION_PROMPT = `你是一个记忆整理助手。根据以下事件记录，创建一段简洁的事实性总结。
+export const DEFAULT_SUMMARIZATION_PROMPT = `你是一个客观的长期记忆纪实档案员。请根据以下事件记录，提炼一段客观、真实、具体的事实性经历总结。
 
 角色：{{char}}
 时间跨度：{{earliest}} 至 {{latest}}
@@ -66,44 +66,30 @@ export const DEFAULT_SUMMARIZATION_PROMPT = `你是一个记忆整理助手。�
 {{events}}
 
 要求：
-- 用第三人称描述{{char}}和用户之间的互动
-- 保留关键事实：提到的名字、做出的承诺、情感变化、关系里程碑
-- 保留用户分享的具体信息（生日、偏好、习惯）
-- 保留朋友圈等非聊天事件中的关键信息
-- 100-200字
-- 不要包含格式标记
+- 必须在开头以【XXXX年X月X日】（根据上述事件真实推算或明确提及的时间）标明纪实日期。如果具体到时段可加上（如【2026年5月20日 下午】）。
+- 专注于客观事实纪实：发生了什么事件、去了哪里、说了什么重要对话、做出的约定、转账或赠礼、达成的关系里程碑。
+- 不要空泛的感叹或冗长心理描写（心理与自省将由核心记忆专门提炼），只做精炼、真实、高信息密度的事实档案记录。
+- 字数控制在 80-180 字之间。
 
-总结：`;
+纪实总结：`;
 
 /**
  * Default core-memory summarization prompt template.
  * Placeholders: {{char}}, {{earliest}}, {{latest}}, {{events}}
  */
-export const DEFAULT_CORE_MEMORY_PROMPT = `你是一个核心记忆整理助手。请根据以下长期记忆记录，为{{char}}整理一段“核心记忆”总结。
+export const DEFAULT_CORE_MEMORY_PROMPT = `你是一个心智与核心记忆整理助手。请基于以下长期记忆事实，为角色【{{char}}】提炼高阶心智认知与关系成长总结。
 
-角色：{{char}}
 时间跨度：{{earliest}} 至 {{latest}}
-
-长期记忆记录：
+长期记忆事实记录：
 {{events}}
 
-要求：
-- 突出最关键、最稳定、最影响关系判断的事实
-- 确认在一起 / 确认分手 / 复合
-- 订婚 / 结婚 / 离婚
-- 恋爱周年、结婚纪念日、在一起多久
-- 明确的长期关系身份（如恋人、前任、配偶）
-- 共同生活的重要里程碑（如同居、见家长、共同养宠物）
-- 普通日常聊天
-- 一般情绪波动
-- 暂时性的矛盾或暧昧
-- 普通偏好信息
-- 任何不确定、推测性的内容
-- 用第三人称，事实性描述
-- 80-180字
-- 不要使用 JSON、列表符号、标题或格式标记
+请必须严格输出为以下两个明确的模块，格式如下：
 
-核心记忆总结：`;
+【对用户的了解与认知】
+（在此总结用户的性格特质、偏好习惯、行为规律、情感需求、底线以及两人之间的默契，条理清晰、客观深刻，约 80-150 字）
+
+【角色心声、自省与羁绊演变】
+（在此以第三人称剖析{{char}}的心理历程、心境变化、对二人关系的反思与感触、自身态度的成长以及未来面对用户的心态，真实细腻、富有情感厚度，约 80-150 字）`;
 
 export const DEFAULT_MEMORY_CONFIG: MemoryConfig = {
     autoSummarizeEnabled: true,

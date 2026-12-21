@@ -232,6 +232,16 @@ export function MemoryBankPage({
     const [search, setSearch] = useState("");
     const [repairOpen, setRepairOpen] = useState(false);
     useEffect(() => { setRepairOpen(false); }, [view, selectedCharId, activeTab]);
+
+    // ── 年/月卷宗层级导航与一键全量向量化状态 ──
+    const [selectedYear, setSelectedYear] = useState<string | null>(null);
+    const [selectedMonth, setSelectedMonth] = useState<string | null>(null);
+    const [batchEmbeddingActive, setBatchEmbeddingActive] = useState(false);
+    const [batchEmbeddingProgress, setBatchEmbeddingProgress] = useState("");
+    useEffect(() => {
+        setSelectedYear(null);
+        setSelectedMonth(null);
+    }, [selectedCharId, activeTab]);
     const query = useDeferredValue(search.trim().toLocaleLowerCase());
     const detailRequest = useRef(0);
     const timelineRequest = useRef<AbortController | null>(null);
@@ -657,107 +667,286 @@ export function MemoryBankPage({
         }
     };
 
-    const renderMemoryEntries = (type: MemoryEntry["type"], entries: MemoryEntry[], emptyText: string) => {
-        entries = entries.filter(entry => matchesSearch(`${entry.content} ${selectedChar?.name || ""} ${type === "core" ? "核心记忆" : "长期记忆"}`));
-        const label = type === "core" ? "核心记忆" : "长期记忆";
+    // ── 辅助函数：从记忆文本或创建时间中提取 年、月、日 ──
+    const parseMemoryArchiveDate = (entry: MemoryEntry) => {
+        const text = entry.content || "";
+        const m1 = text.match(/【?(\d{4})[.\-/年](\d{1,2})[.\-/月](\d{1,2})/);
+        if (m1) return { year: m1[1], month: String(parseInt(m1[2])), day: String(parseInt(m1[3])) };
+        const m2 = text.match(/【?(\d{4})[.\-/年](\d{1,2})/);
+        if (m2) return { year: m2[1], month: String(parseInt(m2[2])), day: "未知" };
+        const m3 = text.match(/【?(\d{4})年/);
+        if (m3) return { year: m3[1], month: "未知", day: "未知" };
+        // 回退使用 entry.createdAt
+        try {
+            const d = new Date(entry.createdAt);
+            if (!isNaN(d.getTime())) {
+                return { year: String(d.getFullYear()), month: String(d.getMonth() + 1), day: String(d.getDate()) };
+            }
+        } catch {}
+        return { year: "未分类", month: "未知", day: "未知" };
+    };
+
+    // ── 一键全量向量化补齐 ──
+    const handleBatchEmbedding = async () => {
+        if (!selectedCharId || batchEmbeddingActive) return;
+        const embeddingApiConfig = resolveAuxiliaryApiConfig("embeddingApiConfigId");
+        if (!embeddingApiConfig || !resolveEmbeddingModel(embeddingApiConfig)) {
+            showNotice("请先在「设置 → 绑定管理 → 辅助API」绑定向量召回 API！");
+            return;
+        }
+        setBatchEmbeddingActive(true);
+        setBatchEmbeddingProgress("准备分析长期记忆...");
+        try {
+            const list = await loadMemoryEntriesByType(selectedCharId, "long_term");
+            const needWork = list.filter(m => !m.embedding || m.embedding.length === 0);
+            if (needWork.length === 0) {
+                showNotice(`所有 ${list.length} 条长期记忆均已拥有向量数据！`);
+                setBatchEmbeddingActive(false);
+                setBatchEmbeddingProgress("");
+                return;
+            }
+            let done = 0;
+            for (const item of needWork) {
+                setBatchEmbeddingProgress(`正在向量化 ${done + 1} / ${needWork.length}...`);
+                const vec = await generateEmbedding(item.content, embeddingApiConfig).catch(() => null);
+                if (vec) {
+                    const updated = { ...item, embedding: vec, updatedAt: new Date().toISOString() };
+                    await saveMemoryEntry(updated);
+                    setLongTermEntries(prev => prev.map(old => old.id === updated.id ? updated : old));
+                }
+                done++;
+            }
+            showNotice(`成功为 ${done} 条长期记忆补齐了向量嵌入！`);
+            loadDetailData(selectedCharId);
+        } catch (err) {
+            showNotice("向量化过程中断: " + String(err));
+        } finally {
+            setBatchEmbeddingActive(false);
+            setBatchEmbeddingProgress("");
+        }
+    };
+
+    // ── 渲染核心记忆：支持拆分「对用户的了解」与「角色自省与羁绊演变」两个独立卡片 ──
+    const renderCoreMemoryModule = (entries: MemoryEntry[]) => {
+        entries = entries.filter(entry => matchesSearch(`${entry.content} ${selectedChar?.name || ""} 核心记忆`));
         return (
-            <>
-                {entries.length > 0 && (
-                    <div className="mem-entry-toolbar">
-                        <button
-                            className="mem-entry-add-btn"
-                            onClick={() => openCreateMemoryEditor(type)}
-                        >
-                            <Plus size={15} strokeWidth={1.8} />
-                            <span>新增{label}</span>
-                        </button>
-                        <button
-                            className="mem-entry-clear-btn"
-                            onClick={() => setConfirmClearAll(true)}
-                        >
+            <div className="flex flex-col gap-3 pb-8">
+                <div className="mem-entry-toolbar">
+                    <button className="mem-entry-add-btn" onClick={() => openCreateMemoryEditor("core")}>
+                        <Plus size={15} strokeWidth={1.8} />
+                        <span>新增核心记忆</span>
+                    </button>
+                    <button className="mem-entry-add-btn" onClick={handleManualRebuildCore} disabled={rebuildingCore}>
+                        <Archive size={15} strokeWidth={1.8} />
+                        <span>{rebuildingCore ? "沉淀中..." : "重新提炼心智"}</span>
+                    </button>
+                    {entries.length > 0 && (
+                        <button className="mem-entry-clear-btn" onClick={() => setConfirmClearAll(true)}>
                             <Trash2 size={15} strokeWidth={1.8} />
-                            <span>清除{label}</span>
+                            <span>清空</span>
                         </button>
-                    </div>
-                )}
-                {entryMenuId && (
-                    <button
-                        className="mem-entry-menu-backdrop"
-                        aria-label="关闭菜单"
-                        onClick={() => setEntryMenuId(null)}
-                    />
-                )}
+                    )}
+                </div>
+
                 {entries.length === 0 ? (
                     <div className="mem-empty-card">
-                        <p>{emptyText}</p>
-                        <button className="mem-empty-add-btn" onClick={() => openCreateMemoryEditor(type)}>
-                            <Plus size={14} />
-                            <span>新增{label}</span>
-                        </button>
+                        <p>暂无核心心智记忆。长期记忆积累到设定条数后会自动生成，也可点击上方「重新提炼心智」。</p>
                     </div>
                 ) : (
-                    entries.map(entry => (
-                        <div
-                            key={entry.id}
-                            className={`g-card memory-report-card${entryMenuId === entry.id ? " is-menu-open" : ""}`}
-                            onClick={() => {
-                                if (entryMenuId) {
-                                    setEntryMenuId(null);
-                                    return;
-                                }
-                                setExpandedId(expandedId === entry.id ? null : entry.id);
-                            }}
-                        >
-                            <div className="mem-report-head">
-                                <span className="ts-11 text-secondary" style={{ letterSpacing: "1px" }}>[ DATE: {relativeTime(entry.createdAt)} ]</span>
-                                <div className="mem-report-actions">
-                                    <span className={`mem-origin-badge ${isManualMemoryEntry(entry) ? "is-manual" : ""}`}>
-                                        {isManualMemoryEntry(entry) ? "MANUAL" : "AUTO"}
-                                    </span>
-                                    <div className="mem-entry-menu-wrap">
-                                        <button
-                                            className="mem-entry-menu-btn"
-                                            onClick={(event) => {
-                                                event.stopPropagation();
-                                                setEntryMenuId(prev => prev === entry.id ? null : entry.id);
-                                            }}
-                                            title="更多"
-                                        >
-                                            <MoreHorizontal size={18} />
-                                        </button>
-                                        {entryMenuId === entry.id && (
-                                            <div className="mem-entry-menu" onClick={event => event.stopPropagation()}>
-                                                <button onClick={() => openEditMemoryEditor(entry)}>
-                                                    <Edit3 size={13} />
-                                                    <span>编辑</span>
-                                                </button>
-                                                <button
-                                                    className="is-danger"
-                                                    onClick={() => {
-                                                        setEntryMenuId(null);
-                                                        setConfirmDeleteEntryId(entry.id);
-                                                    }}
-                                                >
-                                                    <Trash2 size={13} />
-                                                    <span>删除</span>
-                                                </button>
-                                            </div>
-                                        )}
+                    entries.map(entry => {
+                        // 智能解析模块：检测是否有【对用户的了解与认知】与【角色心声、自省与羁绊演变】
+                        const content = entry.content || "";
+                        const userMatch = content.match(/【对用户的了解与认知】([\s\S]*?)(?=【角色心声|$)/i);
+                        const selfMatch = content.match(/【角色心声、自省与羁绊演变】([\s\S]*)/i);
+                        const userKnowledge = userMatch ? userMatch[1].trim() : "";
+                        const selfReflection = selfMatch ? selfMatch[1].trim() : "";
+
+                        return (
+                            <div key={entry.id} className="flex flex-col gap-2 p-3 g-card rounded-2xl" style={{ border: "1px solid var(--line, #e2e8f0)", background: "var(--card-bg, #fff)" }}>
+                                <div className="flex justify-between items-center text-xs text-secondary border-b pb-1.5" style={{ borderColor: "rgba(0,0,0,0.06)" }}>
+                                    <span>提炼时间: {relativeTime(entry.createdAt)}</span>
+                                    <div className="flex gap-2 items-center">
+                                        <button className="text-primary font-medium" onClick={() => openEditMemoryEditor(entry)}>编辑</button>
+                                        <button className="text-red-500 font-medium" onClick={() => setConfirmDeleteEntryId(entry.id)}>删除</button>
                                     </div>
                                 </div>
+
+                                {userKnowledge || selfReflection ? (
+                                    <>
+                                        {userKnowledge && (
+                                            <div className="p-2.5 rounded-xl text-xs leading-relaxed" style={{ background: "rgba(59, 130, 246, 0.05)", borderLeft: "3px solid #3b82f6" }}>
+                                                <div className="font-bold text-blue-600 mb-1 flex items-center gap-1">
+                                                    <span>💡 对我的深度了解与特征</span>
+                                                </div>
+                                                <div className="text-main leading-relaxed whitespace-pre-wrap">{userKnowledge}</div>
+                                            </div>
+                                        )}
+                                        {selfReflection && (
+                                            <div className="p-2.5 rounded-xl text-xs leading-relaxed" style={{ background: "rgba(16, 185, 129, 0.05)", borderLeft: "3px solid #10b981" }}>
+                                                <div className="font-bold text-emerald-600 mb-1 flex items-center gap-1">
+                                                    <span>🌱 角色心声、自省与羁绊演变</span>
+                                                </div>
+                                                <div className="text-main leading-relaxed whitespace-pre-wrap">{selfReflection}</div>
+                                            </div>
+                                        )}
+                                    </>
+                                ) : (
+                                    <div className="text-xs text-main leading-relaxed whitespace-pre-wrap p-1">
+                                        {entry.content}
+                                    </div>
+                                )}
                             </div>
-                            <div className="ts-12 leading-[1.7]">
-                                {expandedId === entry.id
-                                    ? entry.content
-                                    : entry.content.length > 100
-                                        ? entry.content.slice(0, 100) + "..."
-                                        : entry.content
-                                }
-                            </div>
-                        </div>
-                    ))
+                        );
+                    })
                 )}
-            </>
+            </div>
+        );
+    };
+
+    // ── 渲染长期记忆：采用截图同款年/月卡片分类卷宗 ──
+    const renderLongTermArchiveModule = (entries: MemoryEntry[]) => {
+        entries = entries.filter(entry => matchesSearch(`${entry.content} ${selectedChar?.name || ""} 长期记忆`));
+
+        // 按 年 -> 月 聚类
+        const byYear: Record<string, Record<string, MemoryEntry[]>> = {};
+        entries.forEach(entry => {
+            const { year, month } = parseMemoryArchiveDate(entry);
+            if (!byYear[year]) byYear[year] = {};
+            if (!byYear[year][month]) byYear[year][month] = [];
+            byYear[year][month].push(entry);
+        });
+
+        const years = Object.keys(byYear).sort((a, b) => b.localeCompare(a));
+        const totalWithEmbed = entries.filter(m => m.embedding && m.embedding.length > 0).length;
+
+        return (
+            <div className="flex flex-col gap-3 pb-8">
+                {/* 顶部操作区与一键向量化补齐横幅 */}
+                <div className="flex flex-col gap-2">
+                    <div className="mem-entry-toolbar">
+                        <button className="mem-entry-add-btn" onClick={() => openCreateMemoryEditor("long_term")}>
+                            <Plus size={15} strokeWidth={1.8} />
+                            <span>新增档案</span>
+                        </button>
+                        <button
+                            className="mem-entry-add-btn"
+                            onClick={handleBatchEmbedding}
+                            disabled={batchEmbeddingActive}
+                            style={{ color: "#4f46e5", borderColor: "#4f46e5" }}
+                        >
+                            <Zap size={14} className={batchEmbeddingActive ? "animate-spin" : ""} />
+                            <span>{batchEmbeddingActive ? batchEmbeddingProgress : "⚡ 一键补齐所有向量"}</span>
+                        </button>
+                        {entries.length > 0 && (
+                            <button className="mem-entry-clear-btn" onClick={() => setConfirmClearAll(true)}>
+                                <Trash2 size={15} strokeWidth={1.8} />
+                                <span>清空</span>
+                            </button>
+                        )}
+                    </div>
+
+                    <div className="flex justify-between items-center px-1 text-xs text-secondary">
+                        <span>记忆卷宗总计: <strong>{entries.length}</strong> 条</span>
+                        <span>已向量化: <strong style={{ color: totalWithEmbed === entries.length && entries.length > 0 ? "#10b981" : "#f59e0b" }}>{totalWithEmbed}/{entries.length}</strong></span>
+                    </div>
+                </div>
+
+                {/* 视图 1：展示年份九宫格/双列卡片（截图同款） */}
+                {!selectedYear && (
+                    <div className="grid grid-cols-2 gap-2.5 mt-1">
+                        {years.length === 0 ? (
+                            <div className="col-span-2 text-center py-10 text-secondary text-xs">
+                                暂无长期记忆卷宗。当聊天或剧情事件增多后会自动提炼入库。
+                            </div>
+                        ) : (
+                            years.map(y => {
+                                const yearTotal = Object.values(byYear[y]).reduce((acc, cur) => acc + cur.length, 0);
+                                return (
+                                    <div
+                                        key={y}
+                                        onClick={() => setSelectedYear(y)}
+                                        className="g-card p-4 rounded-2xl flex flex-col justify-center cursor-pointer transition-transform active:scale-95"
+                                        style={{ border: "1px solid var(--line, #e2e8f0)", background: "var(--card-bg, #fff)" }}
+                                    >
+                                        <div className="text-base font-bold text-main">{y} 年</div>
+                                        <div className="text-xs text-secondary mt-1">{yearTotal} 条归档</div>
+                                    </div>
+                                );
+                            })
+                        )}
+                    </div>
+                )}
+
+                {/* 视图 2：展示月份卡片（截图同款） */}
+                {selectedYear && !selectedMonth && (
+                    <div className="flex flex-col gap-2.5">
+                        <button
+                            onClick={() => setSelectedYear(null)}
+                            className="self-start text-xs font-semibold px-3 py-1.5 rounded-full bg-secondary/10 text-primary flex items-center gap-1 mb-1"
+                        >
+                            ← 返回年份 ({selectedYear})
+                        </button>
+                        <div className="grid grid-cols-2 gap-2.5">
+                            {Object.keys(byYear[selectedYear] || {})
+                                .sort((a, b) => (parseInt(b) || 0) - (parseInt(a) || 0))
+                                .map(mo => {
+                                    const count = byYear[selectedYear][mo].length;
+                                    return (
+                                        <div
+                                            key={mo}
+                                            onClick={() => setSelectedMonth(mo)}
+                                            className="g-card p-4 rounded-2xl flex flex-col justify-center cursor-pointer transition-transform active:scale-95"
+                                            style={{ border: "1px solid var(--line, #e2e8f0)", background: "var(--card-bg, #fff)" }}
+                                        >
+                                            <div className="text-base font-bold text-main">{mo === "未知" ? "未知月份" : `${mo} 月`}</div>
+                                            <div className="text-xs text-secondary mt-1">{count} 条记录</div>
+                                        </div>
+                                    );
+                                })}
+                        </div>
+                    </div>
+                )}
+
+                {/* 视图 3：展示具体月份下的真实记忆条目清单 */}
+                {selectedYear && selectedMonth && (
+                    <div className="flex flex-col gap-2.5">
+                        <button
+                            onClick={() => setSelectedMonth(null)}
+                            className="self-start text-xs font-semibold px-3 py-1.5 rounded-full bg-secondary/10 text-primary flex items-center gap-1 mb-1"
+                        >
+                            ← 返回月份 ({selectedYear}年 {selectedMonth === "未知" ? "未知月份" : `${selectedMonth}月`})
+                        </button>
+                        <div className="flex flex-col gap-2">
+                            {(byYear[selectedYear]?.[selectedMonth] || []).map(entry => {
+                                const { year, month, day } = parseMemoryArchiveDate(entry);
+                                const dateLabel = `${year}年${month !== "未知" ? month + "月" : ""}${day !== "未知" ? day + "日" : ""}`;
+                                const hasVec = Boolean(entry.embedding && entry.embedding.length > 0);
+                                return (
+                                    <div
+                                        key={entry.id}
+                                        className="g-card p-3 rounded-xl flex flex-col gap-1.5"
+                                        style={{ border: "1px solid var(--line, #e2e8f0)", background: "var(--card-bg, #fff)" }}
+                                    >
+                                        <div className="flex justify-between items-center text-xs text-secondary">
+                                            <div className="flex items-center gap-1.5">
+                                                <span className="px-1.5 py-0.5 rounded text-[10px] bg-secondary/10 font-medium">{dateLabel}</span>
+                                                <span className="text-[10px]" title={hasVec ? "已建立向量嵌入" : "未建立向量嵌入"} style={{ color: hasVec ? "#10b981" : "#94a3b8" }}>
+                                                    {hasVec ? "● 向量就绪" : "○ 无向量"}
+                                                </span>
+                                            </div>
+                                            <div className="flex gap-2">
+                                                <button className="text-primary font-medium" onClick={() => openEditMemoryEditor(entry)}>编辑</button>
+                                                <button className="text-red-500 font-medium" onClick={() => setConfirmDeleteEntryId(entry.id)}>删除</button>
+                                            </div>
+                                        </div>
+                                        <div className="text-xs text-main leading-relaxed whitespace-pre-wrap">{entry.content}</div>
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    </div>
+                )}
+            </div>
         );
     };
 
@@ -808,10 +997,10 @@ export function MemoryBankPage({
                     ) : activeTab === "calendar" ? (
                         <MemoryCalendar key={selectedChar.id} characterId={selectedChar.id} identityId={calendarIdentity} timeline={calendarTimeline} />
                     ) : activeTab === "core" ? (
-                        renderMemoryEntries("core", coreEntries, "暂无核心记忆。长期记忆累计到设定条数后会自动提炼，也可以手动新增。")
+                        renderCoreMemoryModule(coreEntries)
                     ) : (
                         /* ── Long-term: Summarized Memories ── */
-                        renderMemoryEntries("long_term", longTermEntries, "暂无长期记忆。点击设置页的手动总结，或直接新增一条记忆。")
+                        renderLongTermArchiveModule(longTermEntries)
                     )}
                     </MemoryDetailBoundary>
                 </div>
