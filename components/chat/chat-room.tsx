@@ -666,6 +666,7 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
     theaterMode: boolean;
     enterToSendEnabled: boolean;
     storyEntryEnabled: boolean;
+    stickerSuggestionsEnabled: boolean;
     quotingMessage: ChatMessage | null;
     showEmojiPanel: boolean;
     showStickerPanel: boolean;
@@ -701,6 +702,7 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
     theaterMode,
     enterToSendEnabled,
     storyEntryEnabled,
+    stickerSuggestionsEnabled = true,
     quotingMessage,
     showEmojiPanel,
     showStickerPanel,
@@ -783,7 +785,7 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
         () => (isGroup ? (stickerCharacterIds || []) : characterId ? [characterId] : []),
         [isGroup, stickerCharacterIds, characterId],
     );
-    const suggestEnabled = !inputLocked && !panelOpen && !suggestClosed && inputText.trim().length > 0;
+    const suggestEnabled = stickerSuggestionsEnabled && roomVisible && !inputLocked && !panelOpen && !suggestClosed && inputText.trim().length > 0;
     const plusMenuItems = [
         ...(isIMessage ? [{icon:<MessageCircle size={22}/>, label:storyEntryEnabled ? "剧情入口" : "线下模式", onClick:onToggleOfflineMode}] : []),
         ...(!isGroup ? [{ icon: <PhoneCall size={22} />, label: "他来查岗", onClick: onReversePhone }] : []),
@@ -1378,10 +1380,14 @@ export function ChatRoom({ roomVisible = true, session, onBack, onDeleted, onUse
         () => resolveChatCharacterAvatar(character),
         [character?.avatar, character?.chatAvatar, character?.chatAvatarEnabled],
     );
-    const globalChatCSS = useMemo(
-        () => loadChatAppSettings().globalChatCustomCSS || "",
-        [chatAppSettingsRevision],
-    );
+    const { globalChatCSS, stickerSuggestionsEnabled, chatScreenEffectsEnabled } = useMemo(() => {
+        const settings = loadChatAppSettings();
+        return {
+            globalChatCSS: settings.globalChatCustomCSS || "",
+            stickerSuggestionsEnabled: settings.stickerSuggestionsEnabled !== false,
+            chatScreenEffectsEnabled: settings.chatScreenEffectsEnabled !== false,
+        };
+    }, [chatAppSettingsRevision]);
     const [bgImageResolved, setBgImageResolved] = useState<string | null>(null);
     const [bgLoading, setBgLoading] = useState(!!effectiveBackgroundImage);
 
@@ -1404,7 +1410,9 @@ export function ChatRoom({ roomVisible = true, session, onBack, onDeleted, onUse
 
     useEffect(() => {
         const seen = screenFxSeenRef.current;
-        let fired = activeScreenEffect !== null;
+        // Disable only the overlay. Dice conversion and its system result must still run.
+        if (!chatScreenEffectsEnabled) setActiveScreenEffect(null);
+        let fired = !chatScreenEffectsEnabled || activeScreenEffect !== null;
         for (const msg of messages) {
             if (seen.has(msg.id)) continue;
             seen.add(msg.id);
@@ -1449,7 +1457,7 @@ export function ChatRoom({ roomVisible = true, session, onBack, onDeleted, onUse
             fired = true;
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [messages]);
+    }, [messages, chatScreenEffectsEnabled]);
 
     useEffect(() => {
         if (!effectiveBackgroundImage) {
@@ -7001,6 +7009,7 @@ export function ChatRoom({ roomVisible = true, session, onBack, onDeleted, onUse
 	                theaterMode={theaterMode}
 	                enterToSendEnabled={enterToSendEnabled}
 	                storyEntryEnabled={storyEntryEnabled}
+                stickerSuggestionsEnabled={stickerSuggestionsEnabled}
 	                quotingMessage={quotingMessage}
                 showEmojiPanel={showEmojiPanel}
                 showStickerPanel={showStickerPanel}
