@@ -408,16 +408,25 @@ async function buildStoryPromptMessages(
   let memories: Awaited<ReturnType<typeof retrieveMemoriesForPrompt>> | null = null;
   let coreMemories: Awaited<ReturnType<typeof retrieveCoreMemoriesForPrompt>> | null = null;
 
-  // 【彻底打破隔离壁垒】：无论主线还是分线、无论是否标记 independent，剧情推演必须全量支持向量回忆检索！
-  // 提取用户最新一句话或最近对白作为高纯度向量检索词
+  // 【高纯度向量检索对齐聊天室】：
+  // 1. 优先提取用户最新输入的文本（与聊天室一致，避免被长篇剧情旁白冲淡相似度）
   const lastUserTurn = [...historyMessages].reverse().find(m => m.role === "user");
-  const storyQueryCandidate = [
-    typeof lastUserTurn?.content === "string" ? lastUserTurn.content : "",
-    ...historyMessages.slice(-3).map(m => typeof m.content === "string" ? m.content : "")
-  ].filter(Boolean).join("\n");
+  const lastUserText = typeof lastUserTurn?.content === "string" ? lastUserTurn.content.trim() : "";
+  // 2. 若用户输入存在则直接作为检索词；若无用户输入（如纯AI续写）则降级使用最近一两轮对白
+  const storyQueryCandidate = lastUserText || historyMessages.slice(-2).map(m => typeof m.content === "string" ? m.content : "").filter(Boolean).join("\n") || wbActivationContext;
 
   [memories, coreMemories] = await Promise.all([
-    retrieveMemoriesForPrompt(characterId, storyQueryCandidate || wbActivationContext, memConfig).catch(() => null),
+    retrieveMemoriesForPrompt(characterId, storyQueryCandidate, memConfig).then(res => {
+      if (res && res.length > 0) {
+        console.log(`[剧情模式-向量检索成功] 检索词: "${storyQueryCandidate.slice(0, 80)}" -> 召回 ${res.length} 条记忆:`, res.map(m => m.content));
+      } else {
+        console.log(`[剧情模式-向量检索无召回] 检索词: "${storyQueryCandidate.slice(0, 80)}"`);
+      }
+      return res;
+    }).catch(err => {
+      console.warn("[剧情模式-向量检索异常]", err);
+      return null;
+    }),
     (!independent ? retrieveCoreMemoriesForPrompt(characterId, memConfig).catch(() => null) : Promise.resolve(null)),
   ]);
   throwIfAborted(signal);
