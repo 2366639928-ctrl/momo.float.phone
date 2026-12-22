@@ -31,12 +31,8 @@ export async function retrieveMemoriesForPrompt(
         totalTokens += estimateTokens(entry.content) + 4;
     }
 
-    // Strategy 1: all fit within budget → return all
-    if (totalTokens <= budget) {
-        return longTermEntries;
-    }
-
-    // Strategy 2: vector recall enabled + embedding API configured → vector search, fill by relevance
+    // Strategy 1: 只要配置了向量召回，无论总Token是否超出预算，一律按与当前对话/剧情的相似度从大到小排序！
+    // 不设死门槛，相关度越高的陈年旧事越靠前排，彻底解决大海捞针被淹没的问题！
     const embeddingApiConfig = config.vectorRecallEnabled ? resolveAuxiliaryApiConfig("embeddingApiConfigId") : null;
     if (embeddingApiConfig && resolveEmbeddingModel(embeddingApiConfig)) {
         const queryEmbedding = await generateEmbedding(currentContext, embeddingApiConfig);
@@ -47,10 +43,19 @@ export async function retrieveMemoriesForPrompt(
                     entry,
                     score: cosineSimilarity(queryEmbedding, entry.embedding!),
                 }));
+                // 按相似度绝对值从高到低排序，最相关的永远在最前面！
                 scored.sort((a, b) => b.score - a.score);
-                return fillByBudget(scored.map(s => s.entry), budget);
+                const sortedRelevant = scored.map(s => s.entry);
+                const withoutEmbeddings = longTermEntries.filter(m => !m.embedding || m.embedding.length === 0);
+                const allSorted = [...sortedRelevant, ...withoutEmbeddings];
+                return fillByBudget(allSorted, budget);
             }
         }
+    }
+
+    // 未启用向量或计算失败时的兜底策略：未超预算返回全部
+    if (totalTokens <= budget) {
+        return longTermEntries;
     }
 
     // 预算超限且无向量支持时：按时间倒序（最新优先）填满预算
