@@ -12,8 +12,10 @@ export function formatLongTermMemories(memories: MemoryEntry[]): string {
     if (memories.length === 0) return "";
 
     const lines: string[] = [];
-    for (const entry of memories) {
-        lines.push(`- ${entry.content}`);
+    lines.push(`<!-- [向量检索命中档案 / 共 ${memories.length} 条] -->`);
+    for (let i = 0; i < memories.length; i++) {
+        const entry = memories[i];
+        lines.push(`【记忆档案 #${i + 1}】${entry.content}`);
     }
     return lines.join("\n");
 }
