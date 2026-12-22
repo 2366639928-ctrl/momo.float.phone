@@ -2003,10 +2003,17 @@ export async function buildChatPromptMessages(
         }
     }
 
-    // 精准提取用户最新一句发言作为检索向量的 Query（避免混入多条历史和系统指令）
-    const lastUserMsg = [...promptHistory].reverse().find(m => m.role === "user");
-    const vectorQuery = (typeof lastUserMsg?.content === "string" && lastUserMsg.content.trim())
-        ? lastUserMsg.content.trim()
+    // 连续气泡合并提取：从最新历史往回找，收集角色最后一次回复之后用户连续发送的全部气泡
+    const recentUserTexts: string[] = [];
+    for (let i = promptHistory.length - 1; i >= 0; i--) {
+        const m = promptHistory[i];
+        if (m.role === "assistant") break; // 碰到底下角色的上一轮回复就停止
+        if (m.role === "user" && typeof m.content === "string" && m.content.trim()) {
+            recentUserTexts.unshift(m.content.trim());
+        }
+    }
+    const vectorQuery = recentUserTexts.length > 0
+        ? recentUserTexts.join("\n")
         : wbActivationContext;
 
     const [memResults, coreResults, musicLocal, musicCloud] = await Promise.all([
