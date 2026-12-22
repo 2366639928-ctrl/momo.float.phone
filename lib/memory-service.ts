@@ -31,24 +31,34 @@ export async function retrieveMemoriesForPrompt(
         totalTokens += estimateTokens(entry.content) + 4;
     }
 
-    // Strategy 1: 精准向量召回 —— 只挑最相关的 Top 1~4 条！
-    // 1. 提取检索词：只取当前上下文最新发出的核心语句（避免被过去10条历史杂音稀释向量方向）
+    // ── 向量召回诊断追踪 ──
+    const diag: string[] = [];
+
     const embeddingApiConfig = config.vectorRecallEnabled ? resolveAuxiliaryApiConfig("embeddingApiConfigId") : null;
-    if (embeddingApiConfig && resolveEmbeddingModel(embeddingApiConfig)) {
+    const modelName = embeddingApiConfig ? resolveEmbeddingModel(embeddingApiConfig) : null;
+
+    if (!config.vectorRecallEnabled) {
+        diag.push("【诊断警告】记忆设置中的「向量召回」开关未开启！");
+    } else if (!embeddingApiConfig) {
+        diag.push("【诊断警告】配置绑定中未找到「向量召回 API」绑定！");
+    } else if (!modelName) {
+        diag.push(`【诊断警告】所选 API 配置的模型名「${embeddingApiConfig.defaultModel || "空"}」不符合向量模型命名规范！`);
+    } else {
         const contextLines = currentContext.split("\n").map(l => l.trim()).filter(Boolean);
-        // 优先取最新的 1~2 行发言，最长不超过 300 字，保证向量计算靶向极其精准
         const targetQuery = contextLines.slice(-2).join("\n") || currentContext.slice(-300);
 
         let queryEmbedding: number[] | null = null;
         try {
             queryEmbedding = await generateEmbedding(targetQuery, embeddingApiConfig, { throwOnError: true });
         } catch (err) {
-            console.warn("[向量召回] 在线生成检索向量失败:", err);
+            diag.push(`【诊断警告】在线向量请求失败: ${String(err)}`);
         }
 
         if (queryEmbedding) {
             const withEmbeddings = longTermEntries.filter(m => m.embedding && m.embedding.length > 0);
-            if (withEmbeddings.length > 0) {
+            if (withEmbeddings.length === 0) {
+                diag.push("【诊断警告】当前角色长期记忆库中 0 条数据含有向量！");
+            } else {
                 const scored = withEmbeddings.map(entry => ({
                     entry,
                     score: cosineSimilarity(queryEmbedding!, entry.embedding!),
@@ -58,29 +68,25 @@ export async function retrieveMemoriesForPrompt(
                 const topPicks = scored.slice(0, 4).map(s => s.entry);
                 const selected = fillByBudget(topPicks, budget);
 
-                console.groupCollapsed(`[向量召回] 命中 ${selected.length} 条记忆 (Query: "${targetQuery.slice(0, 30)}...")`);
-                scored.slice(0, 5).forEach((item, idx) => {
-                    console.log(`#${idx + 1} [相似度: ${(item.score * 100).toFixed(1)}%]`, item.entry.content);
-                });
-                console.groupEnd();
+                (selected as any).__vectorDiagnostic = [
+                    `[向量检索成功] Query: "${targetQuery.slice(0, 40)}"`,
+                    `[候选 Top 3]: ${scored.slice(0, 3).map(s => `${(s.score * 100).toFixed(1)}%`).join(" | ")}`
+                ].join("\n");
 
                 return selected;
-            } else {
-                console.warn("[向量召回] 当前长期记忆中没有已计算向量的条目");
             }
         }
     }
 
-    // 未启用向量或计算失败时的兜底策略：未超预算返回全部
-    if (totalTokens <= budget) {
-        return longTermEntries;
-    }
+    // 兜底（有诊断信息时附带上）
+    const fallbackList = totalTokens <= budget
+        ? [...longTermEntries]
+        : fillByBudget([...longTermEntries].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()), budget);
 
-    // 预算超限且无向量支持时：按时间倒序（最新优先）填满预算
-    const sorted = [...longTermEntries].sort(
-        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-    );
-    return fillByBudget(sorted, budget);
+    if (diag.length > 0) {
+        (fallbackList as any).__vectorDiagnostic = diag.join("\n");
+    }
+    return fallbackList;
 }
 
 export async function retrieveCoreMemoriesForPrompt(
