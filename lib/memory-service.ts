@@ -65,9 +65,6 @@ export async function retrieveMemoriesForPrompt(
                 }));
                 scored.sort((a, b) => b.score - a.score);
 
-                const topPicks = scored.slice(0, 4).map(s => s.entry);
-                const selected = fillByBudget(topPicks, budget);
-
                 // ── 双轨融合：向量检索出的高相关旧回忆 + 常驻近期长期记忆 ──
                 const highMatchPicks = scored.slice(0, 3).map(s => s.entry);
                 const timeSorted = [...longTermEntries].sort(
