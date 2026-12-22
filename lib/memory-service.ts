@@ -39,21 +39,17 @@ export async function retrieveMemoriesForPrompt(
     // Strategy 2: vector recall enabled + embedding API configured → vector search, fill by relevance
     const embeddingApiConfig = config.vectorRecallEnabled ? resolveAuxiliaryApiConfig("embeddingApiConfigId") : null;
     if (embeddingApiConfig && resolveEmbeddingModel(embeddingApiConfig)) {
-        try {
-            const queryEmbedding = await generateEmbedding(currentContext, embeddingApiConfig);
-            if (queryEmbedding) {
-                const withEmbeddings = longTermEntries.filter(m => m.embedding && m.embedding.length > 0);
-                if (withEmbeddings.length > 0) {
-                    const scored = withEmbeddings.map(entry => ({
-                        entry,
-                        score: cosineSimilarity(queryEmbedding, entry.embedding!),
-                    }));
-                    scored.sort((a, b) => b.score - a.score);
-                    return fillByBudget(scored.map(s => s.entry), budget);
-                }
+        const queryEmbedding = await generateEmbedding(currentContext, embeddingApiConfig);
+        if (queryEmbedding) {
+            const withEmbeddings = longTermEntries.filter(m => m.embedding && m.embedding.length > 0);
+            if (withEmbeddings.length > 0) {
+                const scored = withEmbeddings.map(entry => ({
+                    entry,
+                    score: cosineSimilarity(queryEmbedding, entry.embedding!),
+                }));
+                scored.sort((a, b) => b.score - a.score);
+                return fillByBudget(scored.map(s => s.entry), budget);
             }
-        } catch {
-            // fall back to time-sorted
         }
     }
 
