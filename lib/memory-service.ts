@@ -31,11 +31,15 @@ export async function retrieveMemoriesForPrompt(
         totalTokens += estimateTokens(entry.content) + 4;
     }
 
-    // Strategy 1: 只要配置了向量召回，无论总Token是否超出预算，一律按与当前对话/剧情的相似度从大到小排序！
-    // 不设死门槛，相关度越高的陈年旧事越靠前排，彻底解决大海捞针被淹没的问题！
+    // Strategy 1: 精准向量召回 —— 只挑最相关的 Top 1~4 条！
+    // 1. 提取检索词：只取当前上下文最新发出的核心语句（避免被过去10条历史杂音稀释向量方向）
     const embeddingApiConfig = config.vectorRecallEnabled ? resolveAuxiliaryApiConfig("embeddingApiConfigId") : null;
     if (embeddingApiConfig && resolveEmbeddingModel(embeddingApiConfig)) {
-        const queryEmbedding = await generateEmbedding(currentContext, embeddingApiConfig);
+        const contextLines = currentContext.split("\n").map(l => l.trim()).filter(Boolean);
+        // 优先取最新的 1~2 行发言，最长不超过 300 字，保证向量计算靶向极其精准
+        const targetQuery = contextLines.slice(-2).join("\n") || currentContext.slice(-300);
+
+        const queryEmbedding = await generateEmbedding(targetQuery, embeddingApiConfig).catch(() => null);
         if (queryEmbedding) {
             const withEmbeddings = longTermEntries.filter(m => m.embedding && m.embedding.length > 0);
             if (withEmbeddings.length > 0) {
@@ -43,12 +47,12 @@ export async function retrieveMemoriesForPrompt(
                     entry,
                     score: cosineSimilarity(queryEmbedding, entry.embedding!),
                 }));
-                // 按相似度绝对值从高到低排序，最相关的永远在最前面！
+                // 按相关度从大到小严格排序
                 scored.sort((a, b) => b.score - a.score);
-                const sortedRelevant = scored.map(s => s.entry);
-                const withoutEmbeddings = longTermEntries.filter(m => !m.embedding || m.embedding.length === 0);
-                const allSorted = [...sortedRelevant, ...withoutEmbeddings];
-                return fillByBudget(allSorted, budget);
+
+                // 只挑最契合的前 1~4 条最核心回忆（绝不滥塞，避免Token爆炸与注意力稀释）
+                const topPicks = scored.slice(0, 4).map(s => s.entry);
+                return fillByBudget(topPicks, budget);
             }
         }
     }
