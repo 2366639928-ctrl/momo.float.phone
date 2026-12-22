@@ -39,20 +39,34 @@ export async function retrieveMemoriesForPrompt(
         // 优先取最新的 1~2 行发言，最长不超过 300 字，保证向量计算靶向极其精准
         const targetQuery = contextLines.slice(-2).join("\n") || currentContext.slice(-300);
 
-        const queryEmbedding = await generateEmbedding(targetQuery, embeddingApiConfig).catch(() => null);
+        let queryEmbedding: number[] | null = null;
+        try {
+            queryEmbedding = await generateEmbedding(targetQuery, embeddingApiConfig, { throwOnError: true });
+        } catch (err) {
+            console.warn("[向量召回] 在线生成检索向量失败:", err);
+        }
+
         if (queryEmbedding) {
             const withEmbeddings = longTermEntries.filter(m => m.embedding && m.embedding.length > 0);
             if (withEmbeddings.length > 0) {
                 const scored = withEmbeddings.map(entry => ({
                     entry,
-                    score: cosineSimilarity(queryEmbedding, entry.embedding!),
+                    score: cosineSimilarity(queryEmbedding!, entry.embedding!),
                 }));
-                // 按相关度从大到小严格排序
                 scored.sort((a, b) => b.score - a.score);
 
-                // 只挑最契合的前 1~4 条最核心回忆（绝不滥塞，避免Token爆炸与注意力稀释）
                 const topPicks = scored.slice(0, 4).map(s => s.entry);
-                return fillByBudget(topPicks, budget);
+                const selected = fillByBudget(topPicks, budget);
+
+                console.groupCollapsed(`[向量召回] 命中 ${selected.length} 条记忆 (Query: "${targetQuery.slice(0, 30)}...")`);
+                scored.slice(0, 5).forEach((item, idx) => {
+                    console.log(`#${idx + 1} [相似度: ${(item.score * 100).toFixed(1)}%]`, item.entry.content);
+                });
+                console.groupEnd();
+
+                return selected;
+            } else {
+                console.warn("[向量召回] 当前长期记忆中没有已计算向量的条目");
             }
         }
     }
