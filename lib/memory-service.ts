@@ -44,8 +44,7 @@ export async function retrieveMemoriesForPrompt(
     } else if (!modelName) {
         diag.push(`【诊断警告】所选 API 配置的模型名「${embeddingApiConfig.defaultModel || "空"}」不符合向量模型命名规范！`);
     } else {
-        const contextLines = currentContext.split("\n").map(l => l.trim()).filter(Boolean);
-        const targetQuery = contextLines.slice(-2).join("\n") || currentContext.slice(-300);
+        const targetQuery = currentContext.trim().slice(-300);
 
         let queryEmbedding: number[] | null = null;
         try {

@@ -2003,8 +2003,14 @@ export async function buildChatPromptMessages(
         }
     }
 
+    // 精准提取用户最新一句发言作为检索向量的 Query（避免混入多条历史和系统指令）
+    const lastUserMsg = [...promptHistory].reverse().find(m => m.role === "user");
+    const vectorQuery = (typeof lastUserMsg?.content === "string" && lastUserMsg.content.trim())
+        ? lastUserMsg.content.trim()
+        : wbActivationContext;
+
     const [memResults, coreResults, musicLocal, musicCloud] = await Promise.all([
-        retrieveMemoriesForPrompt(character.id, wbActivationContext, memConfig).catch(() => null),
+        retrieveMemoriesForPrompt(character.id, vectorQuery, memConfig).catch(() => null),
         retrieveCoreMemoriesForPrompt(character.id, memConfig).catch(() => null),
         buildMusicLocalMacro(),
         buildMusicCloudMacro(),
