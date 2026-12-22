@@ -68,9 +68,25 @@ export async function retrieveMemoriesForPrompt(
                 const topPicks = scored.slice(0, 4).map(s => s.entry);
                 const selected = fillByBudget(topPicks, budget);
 
+                // ── 双轨融合：向量检索出的高相关旧回忆 + 常驻近期长期记忆 ──
+                const highMatchPicks = scored.slice(0, 3).map(s => s.entry);
+                const timeSorted = [...longTermEntries].sort(
+                    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+                );
+
+                const combinedList: MemoryEntry[] = [...highMatchPicks];
+                const pickedIds = new Set(highMatchPicks.map(m => m.id));
+                for (const entry of timeSorted) {
+                    if (!pickedIds.has(entry.id)) {
+                        combinedList.push(entry);
+                        pickedIds.add(entry.id);
+                    }
+                }
+                const selected = fillByBudget(combinedList, budget);
+
                 (selected as any).__vectorDiagnostic = [
-                    `[向量检索成功] Query: "${targetQuery.slice(0, 40)}"`,
-                    `[候选 Top 3]: ${scored.slice(0, 3).map(s => `${(s.score * 100).toFixed(1)}%`).join(" | ")}`
+                    `[向量双轨融合成功] 完整检索词 Query:\n${targetQuery}`,
+                    `[候选相似度 Top 3]: ${scored.slice(0, 3).map(s => `${(s.score * 100).toFixed(1)}%`).join(" | ")}`
                 ].join("\n");
 
                 return selected;
