@@ -417,7 +417,6 @@ async function buildStoryPromptMessages(
 
     [memories, coreMemories] = await Promise.all([
       retrieveMemoriesForPrompt(characterId, storyRecallQuery, memConfig)
-        .then(res => res ? res.slice(0, 4) : null)
         .catch(() => null),
       retrieveCoreMemoriesForPrompt(characterId, memConfig).catch(() => null),
     ]);
