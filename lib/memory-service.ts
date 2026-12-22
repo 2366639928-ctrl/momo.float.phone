@@ -44,8 +44,8 @@ export async function retrieveMemoriesForPrompt(
     } else if (!modelName) {
         diag.push(`【诊断警告】所选 API 配置的模型名「${embeddingApiConfig.defaultModel || "空"}」不符合向量模型命名规范！`);
     } else {
-        // 不从尾部截断（避免把前面几句气泡切掉），而是取全部连续气泡（最长取前 1000 字符）
-        const targetQuery = currentContext.trim().slice(0, 1000);
+        // 完整使用上一轮回复后用户发送的全部消息/小作文，不做任何字符截断
+        const targetQuery = currentContext.trim();
 
         let queryEmbedding: number[] | null = null;
         try {
